@@ -19,7 +19,8 @@ public class CorsConfig {
             @Value("${cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000}") String allowedOrigins,
             @Value("${cors.allowed-methods:GET,POST,PUT,DELETE,PATCH,OPTIONS}") String allowedMethods,
             @Value("${cors.allowed-headers:Authorization,Content-Type,X-User-Id,Accept,Origin}") String allowedHeaders,
-            @Value("${cors.allow-credentials:true}") boolean allowCredentials) {
+            @Value("${cors.allow-credentials:true}") boolean allowCredentials,
+            @Value("${cors.max-age:3600}") long maxAge) {
 
         CorsConfiguration config = new CorsConfiguration();
 
@@ -39,6 +40,7 @@ public class CorsConfig {
                 .forEach(config::addAllowedHeader);
 
         config.setAllowCredentials(allowCredentials);
+        config.setMaxAge(maxAge);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);

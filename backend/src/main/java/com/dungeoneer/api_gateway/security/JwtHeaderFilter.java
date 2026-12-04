@@ -1,5 +1,6 @@
 package com.dungeoneer.api_gateway.security;
 
+import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSVerifier;
 import com.nimbusds.jose.crypto.MACVerifier;
 import com.nimbusds.jwt.SignedJWT;
@@ -14,6 +15,7 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -32,9 +34,10 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
     private static final String HEADER_AUTHORIZATION = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
 
-    private final byte[] secretKeyBytes;
+    private final JWSVerifier macVerifier;
     private final Set<String> allowedOrigins;
     private final String internalGatewaySecret;
+    private final ObjectMapper objectMapper;
 
     @org.springframework.beans.factory.annotation.Autowired
     public JwtHeaderFilter(
@@ -42,9 +45,14 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
             @Value("${cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000}") String allowedOriginsConfig,
             @Value("${internal.gateway.secret:${INTERNAL_GATEWAY_SECRET:}}") String internalGatewaySecret) {
         Objects.requireNonNull(jwtSecret, "jwt.secret must not be null");
-        this.secretKeyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
-        if (this.secretKeyBytes.length < 32) {
+        byte[] secretKeyBytes = jwtSecret.getBytes(StandardCharsets.UTF_8);
+        if (secretKeyBytes.length < 32) {
             throw new IllegalStateException("JWT_SECRET must be at least 256 bits (32 bytes)");
+        }
+        try {
+            this.macVerifier = new MACVerifier(secretKeyBytes);
+        } catch (JOSEException ex) {
+            throw new IllegalStateException("Failed to initialize JWT verifier", ex);
         }
 
         Set<String> origins = new HashSet<>();
@@ -56,10 +64,17 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
         }
         this.allowedOrigins = Collections.unmodifiableSet(origins);
         this.internalGatewaySecret = internalGatewaySecret != null ? internalGatewaySecret.trim() : "";
+        this.objectMapper = new ObjectMapper();
     }
 
     public JwtHeaderFilter(String jwtSecret, String allowedOriginsConfig) {
         this(jwtSecret, allowedOriginsConfig, "");
+    }
+
+    @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        String path = request.getRequestURI();
+        return path != null && path.startsWith("/actuator/");
     }
 
     @Override
@@ -101,9 +116,8 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
             if (hasToken) {
                 try {
                     SignedJWT signedJWT = SignedJWT.parse(rawToken);
-                    JWSVerifier verifier = new MACVerifier(this.secretKeyBytes);
 
-                    if (!signedJWT.verify(verifier)) {
+                    if (!signedJWT.verify(this.macVerifier)) {
                         if (isProtected) {
                             sendUnauthorized(request, response, path, "Invalid token signature");
                             return;
@@ -133,7 +147,7 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
                     }
                 } catch (Exception ex) {
                     if (isProtected) {
-                        sendUnauthorized(request, response, path, "Token validation failed: " + ex.getMessage());
+                        sendUnauthorized(request, response, path, "Invalid or malformed token");
                         return;
                     }
                 }
@@ -161,6 +175,7 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
         response.setHeader("X-Content-Type-Options", "nosniff");
         response.setHeader("X-Frame-Options", "DENY");
         response.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+        response.setHeader("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'");
     }
 
     private String extractToken(HttpServletRequest request) {
@@ -224,36 +239,38 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
             response.setHeader("Access-Control-Allow-Credentials", "true");
             response.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,PATCH,OPTIONS");
             response.setHeader("Access-Control-Allow-Headers", "Authorization,Content-Type,X-User-Id,Accept,Origin");
+            response.setHeader("Access-Control-Max-Age", "3600");
             response.setHeader("Vary", "Origin");
         }
     }
 
     private void sendUnauthorized(HttpServletRequest request, HttpServletResponse response, String instance, String detail) throws IOException {
-        applyCorsHeaders(request, response);
-        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-        response.setContentType("application/problem+json");
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-
-        String json = String.format(
-                "{\"type\":\"about:blank\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"%s\",\"instance\":\"%s\"}",
-                detail,
-                instance != null ? instance : "/api"
-        );
-        response.getWriter().write(json);
+        sendProblemResponse(request, response, HttpServletResponse.SC_UNAUTHORIZED, "Unauthorized", detail, instance);
     }
 
     private void sendForbidden(HttpServletRequest request, HttpServletResponse response, String instance, String detail) throws IOException {
+        sendProblemResponse(request, response, HttpServletResponse.SC_FORBIDDEN, "Forbidden", detail, instance);
+    }
+
+    private void sendProblemResponse(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            int status,
+            String title,
+            String detail,
+            String instance) throws IOException {
         applyCorsHeaders(request, response);
-        response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+        response.setStatus(status);
         response.setContentType("application/problem+json");
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
 
-        String json = String.format(
-                "{\"type\":\"about:blank\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"%s\",\"instance\":\"%s\"}",
-                detail,
-                instance != null ? instance : "/api"
-        );
-        response.getWriter().write(json);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("type", "about:blank");
+        body.put("title", title);
+        body.put("status", status);
+        body.put("detail", detail);
+        body.put("instance", instance != null ? instance : "/api");
+        response.getWriter().write(objectMapper.writeValueAsString(body));
     }
 
     /**

@@ -200,4 +200,33 @@ class JwtHeaderFilterTest {
         assertThat(forwardedRequest.get().getHeader("X-Internal-Secret")).isEqualTo(internalSecret);
         assertThat(forwardedRequest.get().getHeader("X-Internal-Secret")).isNotEqualTo("client-forged-secret");
     }
+
+    @Test
+    @DisplayName("Skips filter wrapping for /actuator/** endpoints")
+    void skipsActuatorEndpoints() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/actuator/health");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AtomicReference<HttpServletRequest> forwardedRequest = new AtomicReference<>();
+        FilterChain chain = (req, res) -> forwardedRequest.set((HttpServletRequest) req);
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(forwardedRequest.get()).isSameAs(request);
+    }
+
+    @Test
+    @DisplayName("Applies CSP and Access-Control-Max-Age headers and escapes ProblemDetail JSON")
+    void appliesSecurityAndCorsMaxAgeAndEscapesProblemDetail() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/characters/\"bad\"");
+        request.addHeader("Origin", "http://localhost:3000");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+
+        filter.doFilter(request, response, chain);
+
+        assertThat(response.getStatus()).isEqualTo(401);
+        assertThat(response.getHeader("Content-Security-Policy")).contains("default-src 'self'");
+        assertThat(response.getHeader("Access-Control-Max-Age")).isEqualTo("3600");
+        assertThat(response.getContentAsString()).contains("\\\"bad\\\"");
+    }
 }
