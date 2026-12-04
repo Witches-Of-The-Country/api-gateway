@@ -81,9 +81,10 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
         String method = request.getMethod();
 
         boolean isCharacterProtected = isCharacterRoute(path);
+        boolean isTavernProtected = isTavernRoute(path);
         boolean isReferenceMutation = isReferenceMutationRoute(path, method);
         boolean isAuthProtected = isAuthProtectedRoute(path);
-        boolean isProtected = isCharacterProtected || isReferenceMutation || isAuthProtected;
+        boolean isProtected = isCharacterProtected || isTavernProtected || isReferenceMutation || isAuthProtected;
 
         UUID verifiedUserId = null;
         List<String> verifiedRoles = null;
@@ -190,6 +191,10 @@ public class JwtHeaderFilter extends OncePerRequestFilter {
 
     private boolean isCharacterRoute(String path) {
         return path != null && path.startsWith("/api/characters");
+    }
+
+    private boolean isTavernRoute(String path) {
+        return path != null && path.startsWith("/api/taverns");
     }
 
     private boolean isAuthProtectedRoute(String path) {
